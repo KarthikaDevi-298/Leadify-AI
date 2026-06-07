@@ -1,0 +1,1056 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, addDoc, setDoc, onSnapshot, collection, query, writeBatch, serverTimestamp, orderBy, getDocs } from 'firebase/firestore';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
+
+// --- Disposition & At-Risk Definitions ---
+const AT_RISK_DISPOSITIONS = new Set([
+    "Customer was lost due to another sale",
+    "Customer did not show up for meeting",
+    "Customer unsubscribed from further communication",
+    "Email sent to the customer bounced back undeliverable",
+    "Lead set to inactive / lead deleted"
+]);
+
+
+// --- SVG Icons (Unchanged) ---
+const Icon = ({ path, className = "w-6 h-6" }) => <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className={className}><path fillRule="evenodd" d={path} clipRule="evenodd" /></svg>;
+const CheckCircleIcon = (props) => <Icon path="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12zm13.36-1.814a.75.75 0 10-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 00-1.06 1.06l2.25 2.25a.75.75 0 001.14-.094l3.75-5.25z" {...props} />;
+const AlertTriangleIcon = (props) => <Icon path="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" {...props} />;
+const CpuChipIcon = (props) => <Icon path="M21.75 9.75a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h3a.75.75 0 01.75.75zM21.75 12a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h3a.75.75 0 01.75.75zM21.75 14.25a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h3a.75.75 0 01.75-.75zM12 3.75a.75.75 0 00-1.5 0v3a.75.75 0 001.5 0v-3zM14.25 3a.75.75 0 01.75.75v3a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75zM9.75 3a.75.75 0 01.75.75v3a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75zM12 17.25a.75.75 0 00-1.5 0v3a.75.75 0 001.5 0v-3zM14.25 16.5a.75.75 0 01.75.75v3a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75zM9.75 16.5a.75.75 0 01.75.75v3a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75zM3 9.75a.75.75 0 000 1.5h3a.75.75 0 000-1.5h-3zM3 12a.75.75 0 000 1.5h3a.75.75 0 000-1.5h-3zM3 14.25a.75.75 0 000 1.5h3a.75.75 0 000-1.5h-3zM6.75 9a.75.75 0 01.75.75h3a.75.75 0 010 1.5h-3a.75.75 0 01-.75-.75v-1.5a.75.75 0 01.75-.75zM6.75 13.5a.75.75 0 01.75.75h3a.75.75 0 010 1.5h-3a.75.75 0 01-.75-.75v-1.5a.75.75 0 01.75-.75zM9.75 9.75a.75.75 0 00-1.5 0v4.5a.75.75 0 001.5 0v-4.5zM13.5 9.75a.75.75 0 00-1.5 0v4.5a.75.75 0 001.5 0v-4.5z" {...props} />;
+const PlusCircleIcon = (props) => <Icon path="M12 9v6m3-3H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" {...props} />;
+const ChartBarIcon = (props) => <Icon path="M3 13.5a.75.75 0 01.75-.75h3a.75.75 0 01.75.75v6a.75.75 0 01-.75.75h-3a.75.75 0 01-.75-.75v-6zM9.75 8.25a.75.75 0 01.75-.75h3a.75.75 0 01.75.75v11.25a.75.75 0 01-.75.75h-3a.75.75 0 01-.75-.75V8.25zM16.5 3a.75.75 0 01.75.75v16.5a.75.75 0 01-.75.75h-3a.75.75 0 01-.75-.75V3.75a.75.75 0 01.75-.75h3z" {...props} />;
+const DocumentTextIcon = (props) => <Icon path="M5.625 1.5c-1.036 0-1.875.84-1.875 1.875v17.25c0 1.035.84 1.875 1.875 1.875h12.75c1.035 0 1.875-.84 1.875-1.875V12.75A3.75 3.75 0 0016.5 9h-1.875a.375.375 0 01-.375-.375V6.75A3.75 3.75 0 009 3H5.625zM15 1.5v3.75c0 .621.504 1.125 1.125 1.125H19.5v1.875a.375.375 0 01-.375.375h-3.375a1.125 1.125 0 00-1.125 1.125v1.5a1.125 1.125 0 001.125 1.125h3.375a.375.375 0 01.375.375v1.875a.375.375 0 01-.375.375h-3.375a1.125 1.125 0 00-1.125 1.125v1.5a1.125 1.125 0 001.125 1.125h3.375a.375.375 0 01.375.375v3.375c0 .621-.504 1.125-1.125 1.125H5.625c-.621 0-1.125-.504-1.125-1.125V3.375c0-.621.504-1.125 1.125-1.125h3.375A.375.375 0 019.375 3v1.875c0 .621.504 1.125 1.125 1.125h1.5c.621 0 1.125-.504 1.125-1.125V3a.375.375 0 01.375-.375H15V1.5z" {...props} />;
+const FunnelIcon = (props) => <Icon path="M15 1.5H9a.75.75 0 00-.75.75v2.25a.75.75 0 00.75.75h6a.75.75 0 00.75-.75V2.25A.75.75 0 0015 1.5zM13.5 6H10.5a.75.75 0 00-.75.75v2.25a.75.75 0 00.75.75h3a.75.75 0 00.75-.75V6.75a.75.75 0 00-.75-.75zM12 10.5a.75.75 0 00-.75.75v9a.75.75 0 00.75.75h.008a.75.75 0 00.75-.75v-9a.75.75 0 00-.758-.75H12z" {...props} />;
+const BellIcon = (props) => <Icon path="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0M12 6.75a3.375 3.375 0 00-3.375 3.375h6.75A3.375 3.375 0 0012 6.75z" {...props} />;
+
+
+// --- Firebase Configuration ---
+let db, auth;
+try {
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+    const app = initializeApp(firebaseConfig);
+    db = getFirestore(app);
+    auth = getAuth(app);
+} catch (e) { console.error("Firebase initialization error:", e); }
+
+// --- API & Utility Helpers ---
+const exponentialBackoff = async (func, retries = 5, delay = 1000) => {
+    for (let i = 0; i < retries; i++) {
+        try {
+            return await func();
+        } catch (error) {
+            if (i === retries - 1) throw error;
+            await new Promise(res => setTimeout(res, delay * Math.pow(2, i)));
+        }
+    }
+};
+
+const callGeminiAPI = async (payload) => {
+    // SECURITY NOTE: In a real app, never hardcode API keys. Use a backend proxy.
+    const apiKey = ""; // If you want to use models other than gemini-2.5-flash-preview-05-20 or imagen-3.0-generate-002, provide an API key here. Otherwise, leave this as-is.
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+    return await exponentialBackoff(async () => {
+        const response = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const data = await response.json();
+        if (response.ok && data.candidates?.[0]?.content?.parts?.[0]?.text) {
+            const jsonText = data.candidates[0].content.parts[0].text;
+            try {
+                return JSON.parse(jsonText);
+            } catch (e) {
+                console.error("Failed to parse Gemini API response. Raw text:", jsonText, "Error:", e);
+                throw new Error("Malformed JSON response from API");
+            }
+        } else {
+            const errorMessage = data.error?.message || "Invalid response structure from Gemini API";
+            console.error("Gemini API Error:", JSON.stringify(data, null, 2));
+            throw new Error(errorMessage);
+        }
+    });
+};
+
+
+// --- Reusable UI Components ---
+const Modal = ({ isOpen, onClose, onConfirm, title, children }) => {
+    if (!isOpen) return null;
+    return (
+        <div className="fixed inset-0 bg-black bg-opacity-60 z-50 flex justify-center items-center" onClick={onClose}>
+            <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-lg m-4 transform transition-all" onClick={e => e.stopPropagation()}>
+                <h3 className="text-xl font-bold text-gray-800">{title}</h3>
+                <div className="mt-4 text-gray-600">{children}</div>
+                <div className="mt-6 flex justify-end space-x-3">
+                    <button onClick={onClose} className="px-4 py-2 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition-colors">Cancel</button>
+                    {onConfirm && <button onClick={onConfirm} className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors">Confirm</button>}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const StatCard = ({ title, value, icon, color, animate = false }) => (
+    <div className={`bg-white p-4 rounded-xl shadow-md flex items-center space-x-4 border-l-4 transition-all ${animate ? 'animate-pulse-light' : ''}`} style={{borderColor: color}}>
+        <div className="p-3 rounded-full" style={{backgroundColor: `${color}1A`}}>
+            {React.cloneElement(icon, { className: "w-6 h-6", style: {color: color} })}
+        </div>
+        <div>
+            <p className="text-sm text-gray-500 font-medium">{title}</p>
+            <p className="text-2xl font-bold text-gray-800">{value}</p>
+        </div>
+    </div>
+);
+
+const LeadStatusTag = ({ status }) => {
+    const statusStyles = {
+        'new': 'bg-blue-100 text-blue-800',
+        'processing': 'bg-yellow-100 text-yellow-800 animate-pulse',
+        'analyzed': 'bg-purple-100 text-purple-800',
+        'action-taken': 'bg-green-100 text-green-800',
+        'at-risk': 'bg-red-100 text-red-800 font-bold',
+        'error': 'bg-red-200 text-red-900',
+    };
+    return <span className={`px-2 py-1 text-xs font-semibold rounded-full ${statusStyles[status] || 'bg-gray-100 text-gray-800'}`}>{status.replace('-', ' ')}</span>;
+};
+
+
+// --- New Component for Visually Structuring Execution Details ---
+const ExecutionDetailsViewer = ({ details }) => {
+    const [isReady, setIsReady] = useState(false);
+
+    useEffect(() => {
+        // This effect checks if the external libraries are loaded.
+        if (window.marked && window.DOMPurify) {
+            setIsReady(true);
+        }
+    }, []);
+
+
+    if (!details) return <p>No execution details available.</p>;
+
+    // Fallback to pre-formatted text if libraries are not ready
+    if (!isReady) {
+        return <pre className="bg-gray-100 p-3 rounded-lg border border-gray-200 text-gray-800 text-xs whitespace-pre-wrap font-mono">{details}</pre>;
+    }
+
+    // Sanitize and parse the markdown
+    const sanitizedHtml = window.DOMPurify.sanitize(window.marked.parse(details));
+
+    return (
+        <div 
+            className="prose prose-sm max-w-none bg-white p-4 sm:p-5 rounded-lg border border-gray-200 shadow-inner"
+            dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+        />
+    );
+};
+
+
+// --- Dashboard Components ---
+
+const DashboardStats = ({ stats, onAddLead, onAddAtRiskLead, onReset, isSubmitting }) => (
+    <div className="mb-6">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+            <StatCard title="Total Leads" value={stats.total} icon={<DocumentTextIcon />} color="#4f46e5" />
+            <StatCard title="New Leads" value={stats.new} icon={<PlusCircleIcon />} color="#10b981" animate={stats.new > 0} />
+            <StatCard title="At-Risk Leads" value={stats.atRisk} icon={<AlertTriangleIcon />} color="#ef4444" animate={stats.atRisk > 0} />
+        </div>
+        <div className="flex flex-wrap justify-center items-center gap-4">
+             <button 
+                onClick={onAddLead}
+                disabled={isSubmitting} 
+                className="flex items-center justify-center px-5 py-2.5 rounded-lg font-semibold bg-indigo-600 text-white shadow-md hover:bg-indigo-700 transform hover:scale-105 transition-all duration-200 disabled:bg-indigo-300"
+            >
+                <PlusCircleIcon className="w-5 h-5 mr-2" /> 
+                Add New Lead
+            </button>
+            <button 
+                onClick={onAddAtRiskLead} 
+                disabled={isSubmitting} 
+                className="flex items-center justify-center px-5 py-2.5 rounded-lg font-semibold bg-orange-500 text-white shadow-md hover:bg-orange-600 transform hover:scale-105 transition-all duration-200 disabled:bg-orange-300"
+            >
+                <AlertTriangleIcon className="w-5 h-5 mr-2" /> Add At-Risk Lead
+            </button>
+            <button onClick={() => onReset()} className="flex items-center justify-center px-5 py-2.5 rounded-lg font-semibold bg-gray-200 text-gray-700 shadow-md hover:bg-gray-300 transform hover:scale-105 transition-all duration-200">
+                Reset All Leads
+            </button>
+        </div>
+    </div>
+);
+
+
+const LeadCard = ({ lead, onSelect, isSelected }) => {
+    const isAtRisk = lead.aiAnalysis?.bottleneck && lead.aiAnalysis.bottleneck !== "";
+
+
+    return (
+        <div onClick={() => onSelect(lead)} className={`p-4 mb-3 rounded-xl border-l-4 cursor-pointer transition-all duration-200 ${isSelected ? 'bg-indigo-50 shadow-md' : 'bg-white hover:bg-gray-50 shadow-sm'} ${isAtRisk ? 'border-red-400' : 'border-transparent'}`}>
+            <div className="flex justify-between items-start">
+                <div>
+                    <p className="font-bold text-gray-800">{lead.customerName}</p>
+                    <p className="text-xs text-gray-500 font-mono">{lead.leadId}</p>
+                </div>
+                <LeadStatusTag status={lead.status} />
+            </div>
+            <div className="flex justify-between items-center mt-3 text-sm">
+                <span className="text-gray-600">{lead.VehicleModel}</span>
+                
+            </div>
+        </div>
+    );
+};
+
+
+const LeadList = ({ leads, onSelect, selectedLead, filters, setFilters }) => (
+    <div className="bg-gray-50 p-4 rounded-xl h-full flex flex-col">
+        <div className="mb-4">
+            <input 
+                type="text" 
+                placeholder="Filter by name or ID..." 
+                value={filters.searchTerm}
+                onChange={e => setFilters({...filters, searchTerm: e.target.value})}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+            />
+        </div>
+        <div className="flex-grow overflow-y-auto pr-2">
+            {leads.length > 0 ? leads.map(lead => (
+                <LeadCard key={lead.id} lead={lead} onSelect={onSelect} isSelected={selectedLead?.id === lead.id} />
+            )) : (
+                <div className="text-center py-20 text-gray-500">
+                    <FunnelIcon className="w-16 h-16 mx-auto text-gray-300" />
+                    <p className="mt-4 font-semibold">No leads found.</p>
+                    <p className="text-sm">Try adjusting your filters or adding a new lead.</p>
+                </div>
+            )}
+        </div>
+    </div>
+);
+
+const LeadDetailPanel = ({ lead }) => {
+    const [tab, setTab] = useState('overview');
+
+    useEffect(() => {
+        if (lead) {
+            if (lead.status === 'at-risk' || lead.aiAnalysis) {
+                setTab('ai');
+            } else {
+                setTab('overview');
+            }
+        }
+    }, [lead?.id]);
+
+
+    if (!lead) {
+        return (
+            <div className="flex flex-col items-center justify-center h-full text-center text-gray-500 bg-gray-50 rounded-xl p-8">
+                <DocumentTextIcon className="w-24 h-24 text-gray-300" />
+                <h3 className="mt-4 text-xl font-bold">Select a Lead</h3>
+                <p>Choose a lead from the list to see its details, AI insights, and action logs.</p>
+            </div>
+        );
+    }
+    
+    const renderContent = () => {
+        switch(tab) {
+            case 'ai':
+                if (lead.status === 'processing') {
+                     return (
+                         <div className="flex flex-col items-center justify-center py-8 text-gray-600">
+                             <CpuChipIcon className="w-8 h-8 animate-spin mb-3" />
+                             <p className="font-semibold text-lg">AI Core is analyzing lead data...</p>
+                             <p className="text-sm text-gray-500 mt-1">Executing live agentic workflow in real-time. Please wait.</p>
+                         </div>
+                     );
+                }
+                if (!lead.aiAnalysis) {
+                    return <p className="text-center text-gray-500 py-8">AI analysis not yet complete for this lead.</p>;
+                }
+                
+                const isAtRiskDisplay = lead.status === 'at-risk' || (lead.aiAnalysis.bottleneck && lead.aiAnalysis.bottleneck !== "");
+
+
+                return (
+                    <div className={`space-y-4 text-sm p-4 rounded-lg ${isAtRiskDisplay ? 'bg-red-50 border border-red-200' : 'bg-green-50 border-green-200'}`}>
+                         <h4 className={`font-bold flex items-center gap-2 text-lg ${isAtRiskDisplay ? 'text-red-700' : 'text-green-700'}`}>
+                            {isAtRiskDisplay ? <AlertTriangleIcon className="w-5 h-5" /> : <CheckCircleIcon className="w-5 h-5" />}
+                            AI Analysis
+                        </h4>
+                        
+                        {isAtRiskDisplay ? (
+                            <div className="p-3 bg-red-100 border border-red-300 rounded-md">
+                                <p className="font-bold text-red-800">Identified Bottleneck:</p>
+                                <p className="text-red-700">{lead.aiAnalysis.bottleneck}</p>
+                            </div>
+                        ) : (
+                             <div className="p-3 bg-blue-50 border border-blue-200 rounded-md">
+                                <p className="font-bold text-blue-800">Analysis Status:</p>
+                                <p className="font-semibold text-blue-700 flex items-center gap-2">
+                                     Engagement plan generated.
+                                </p>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-4">
+                            <p><strong>Sentiment:</strong> <span className="font-semibold">{lead.aiAnalysis.sentiment}</span></p>
+                            {isAtRiskDisplay && (
+                                <p><strong>Churn Score:</strong> <span className={`font-bold text-xl text-red-600`}>{lead.aiAnalysis.churnScore}</span></p>
+                            )}
+                        </div>
+                        
+                        <div className="p-3 bg-gray-50 border border-gray-200 rounded-md">
+                           <p className="font-bold text-gray-800">AI Reasoning Summary:</p> 
+                           <p className="text-gray-600">{lead.aiAnalysis.aiReasoning}</p>
+                        </div>
+
+                        <p><strong>Empathy Statement:</strong> <span className="italic text-gray-600">"{lead.aiAnalysis.empathyStatement}"</span></p>
+                        <div className="p-3 bg-white rounded-md border border-gray-200">
+                           <p className="font-semibold">Next Best Offer:</p> 
+                           <p className="text-indigo-600">{lead.aiAnalysis.nextBestOffer}</p>
+                        </div>
+                         <div className="p-3 bg-white rounded-md border border-gray-200">
+                           <p className="font-semibold">Next Best Action:</p> 
+                           <p className="text-indigo-600">{lead.aiAnalysis.nextBestAction}</p>
+                        </div>
+                    </div>
+                );
+            case 'log':
+                return lead.actionLog ? (
+                    <div className="text-sm space-y-3">
+                        <p><strong>Timestamp:</strong> {new Date(lead.actionLog.timestamp).toLocaleString()}</p>
+                        <p><strong>Action:</strong> {lead.actionLog.action}</p>
+                        <p><strong>Status:</strong> <span className={`px-2 py-1 rounded-full text-xs font-semibold ${lead.actionLog.status.includes('Executed') ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>{lead.actionLog.status}</span></p>
+                        <div className="mt-2">
+                            <h4 className="font-semibold text-gray-600 mb-2">Execution Details:</h4>
+                            <ExecutionDetailsViewer details={lead.actionLog.details} />
+                        </div>
+                    </div>
+                ) : <p>No action has been logged for this lead yet.</p>;
+            case 'overview':
+            default:
+                return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3 text-sm text-gray-700">
+                        <div className="flex justify-between"><strong>Customer:</strong> <span>{lead.customerName}</span></div>
+                        <div className="flex justify-between"><strong>Status:</strong> <LeadStatusTag status={lead.status} /></div>
+                        <div className="flex justify-between"><strong>Lead ID:</strong> <span>{lead.leadId}</span></div>
+                        <div className="flex justify-between"><strong>ELMS ID:</strong> <span>{lead.eLmsId}</span></div>
+                        <div className="flex justify-between"><strong>Sales Lead ID:</strong> <span>{lead.salesLeadId}</span></div>
+                        <div className="flex justify-between"><strong>Dealer:</strong> <span>{lead.dealerName}</span></div>
+                        <div className="flex justify-between"><strong>Dealer Region:</strong> <span>{lead.dealerRegionName}</span></div>
+                        <div className="flex justify-between"><strong>Source:</strong> <span>{lead.leadSourceCode}</span></div>
+                        <div className="flex justify-between"><strong>Vehicle:</strong> <span>{lead.VehicleYear} {lead.VehicleModel}</span></div>
+                        <div className="flex justify-between"><strong>Interest:</strong> <span>{lead.VehicleInterest}</span></div>
+                        <div className="flex justify-between"><strong>Vehicle Status:</strong> <span>{lead.VehicleStatus}</span></div>
+                        <div className="flex justify-between"><strong>Campaign Code:</strong> <span>{lead.CampaignCode}</span></div>
+                        <div className="flex justify-between"><strong>Timeframe:</strong> <span>{lead.CustomerTimeFrameDescription}</span></div>
+                        <div className="flex justify-between"><strong>Trade-in:</strong> <span>{lead.CustomerTradeinVehicleBrand || 'None'}</span></div>
+                        <div className="col-span-2 flex justify-between"><strong>Finance Programs:</strong> <span className="text-right pl-4">{lead.CustomerFinanceProgramEligible?.join(', ') || 'None'}</span></div>
+                        <div className="col-span-2 flex justify-between"><strong>Comments:</strong> <span className="text-right pl-4">{lead.customerComments}</span></div>
+                        {lead.lastContactDate && <div className="flex justify-between"><strong>Last Contact:</strong> <span>{new Date(lead.lastContactDate.toMillis()).toLocaleDateString()}</span></div>}
+                        {lead.lastActivity && <div className="col-span-2 flex justify-between"><strong>Last Activity:</strong> <span className="text-right pl-4">{lead.lastActivity}</span></div>}
+                        {lead.sourceQuality && <div className="flex justify-between"><strong>Source Quality:</strong> <span>{lead.sourceQuality}</span></div>}
+                        {lead.createdAt && <div className="flex justify-between"><strong>Created At:</strong> <span>{new Date(lead.createdAt.toMillis()).toLocaleString()}</span></div>}
+                        {lead.processedAt && <div className="flex justify-between"><strong>Processed At:</strong> <span>{new Date(lead.processedAt.toMillis()).toLocaleString()}</span></div>}
+                    </div>
+                );
+        }
+    }
+
+    return (
+        <div className="bg-white p-6 rounded-xl shadow-md h-full flex flex-col">
+            <div className="flex justify-between items-start">
+                <div>
+                    <h3 className="text-2xl font-bold text-gray-800">{lead.customerName}</h3>
+                    <p className="text-sm text-gray-500 font-mono">{lead.leadId}</p>
+                </div>
+            </div>
+            <div className="border-b border-gray-200 mt-4">
+                <nav className="-mb-px flex space-x-6" aria-label="Tabs">
+                    <button onClick={() => setTab('overview')} className={`whitespace-nowrap py-3 px-1 border-b-2 font-medium text-sm ${tab === 'overview' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Overview</button>
+                    <button onClick={() => setTab('ai')} className={`whitespace-nowrap py-3 px-1 border-b-2 font-medium text-sm ${tab === 'ai' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>AI Insights</button>
+                    <button onClick={() => setTab('log')} className={`whitespace-nowrap py-3 px-1 border-b-2 font-medium text-sm ${tab === 'log' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>Action Log</button>
+                </nav>
+            </div>
+            <div className="mt-6 flex-grow overflow-y-auto">{renderContent()}</div>
+        </div>
+    );
+};
+
+const VisualizationPanel = ({ leads }) => {
+    const statusData = useMemo(() => {
+        const counts = leads.reduce((acc, lead) => {
+            const status = lead.status.replace('-', ' ');
+            acc[status] = (acc[status] || 0) + 1;
+            return acc;
+        }, {});
+        return Object.entries(counts).map(([name, value]) => ({ name, value }));
+    }, [leads]);
+
+    const sourceData = useMemo(() => {
+        const counts = leads.reduce((acc, lead) => {
+            const source = lead.leadSourceCode;
+            acc[source] = (acc[source] || 0) + 1;
+            return acc;
+        }, {});
+        return Object.entries(counts).map(([name, value]) => ({ name, value }));
+    }, [leads]);
+    
+    const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff8042', '#0088FE', '#00C49F', '#FFBB28'];
+
+    return (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-white p-4 rounded-xl shadow-md">
+                <h3 className="font-bold text-gray-700 mb-4">Lead Pipeline Status</h3>
+                <ResponsiveContainer width="100%" height={250}>
+                    <BarChart data={statusData} margin={{ top: 5, right: 20, left: -10, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="name" />
+                        <YAxis />
+                        <Tooltip />
+                        <Bar dataKey="value" fill="#4f46e5" />
+                    </BarChart>
+                </ResponsiveContainer>
+            </div>
+            <div className="bg-white p-4 rounded-xl shadow-md">
+                <h3 className="font-bold text-gray-700 mb-4">Lead Sources</h3>
+                <ResponsiveContainer width="100%" height={250}>
+                    <PieChart>
+                        <Pie data={sourceData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80} label>
+                            {sourceData.map((entry, index) => <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />)}
+                        </Pie>
+                        <Tooltip />
+                    </PieChart>
+                </ResponsiveContainer>
+            </div>
+        </div>
+    );
+};
+
+const LogIcon = ({ type }) => {
+    const styles = {
+        info: "text-blue-500",
+        success: "text-green-500",
+        error: "text-red-500",
+    };
+    const icon = {
+        info: <CpuChipIcon className={`w-5 h-5 ${styles[type]}`} />,
+        success: <CheckCircleIcon className={`w-5 h-5 ${styles[type]}`} />,
+        error: <AlertTriangleIcon className={`w-5 h-5 ${styles[type]}`} />,
+    };
+    return icon[type] || <CpuChipIcon className="w-5 h-5 text-gray-500" />;
+};
+
+const ActivityLog = ({ log }) => {
+    if (!log) {
+        return (
+            <div className="bg-white p-4 rounded-xl shadow-md text-center text-gray-500 h-20 flex items-center justify-center">
+                <p>Waiting for agent activity...</p>
+            </div>
+        );
+    }
+
+    return (
+        <div key={log.timestamp.toISOString()} className="bg-white p-4 rounded-xl shadow-md flex items-center space-x-4 animate-fade-in h-20">
+            <LogIcon type={log.type} />
+            <div className="flex-grow overflow-hidden">
+                <p className="font-bold text-gray-800 truncate">{log.agent}</p>
+                <p className="text-sm text-gray-600 truncate">
+                    {log.action}
+                    {log.target && <span className="font-mono text-xs bg-gray-100 px-1.5 py-0.5 rounded ml-2">{log.target}</span>}
+                </p>
+            </div>
+            <p className="text-xs text-gray-400 self-start">{log.timestamp.toLocaleTimeString()}</p>
+        </div>
+    );
+};
+
+const AlertsPanel = ({ alerts, onSelectLead }) => {
+    if (alerts.length === 0) {
+        return null;
+    }
+
+    return (
+        <div className="mb-8 p-4 bg-red-50 border-l-4 border-red-500 rounded-r-lg shadow-md">
+            <h2 className="text-xl font-semibold text-red-800 mb-3 flex items-center gap-2">
+                <BellIcon className="w-6 h-6" />
+                High-Priority Alerts
+            </h2>
+            <div className="space-y-2 max-h-40 overflow-y-auto">
+                {alerts.map((alert) => (
+                    <div
+                        key={alert.id}
+                        onClick={() => onSelectLead(alert.id)}
+                        className="p-3 bg-white rounded-lg shadow-sm hover:shadow-md cursor-pointer border border-red-200 transition-shadow duration-200"
+                    >
+                        <p className="font-semibold text-gray-800">{alert.customerName}</p>
+                        <p className="text-sm text-red-600">
+                            <span className="font-bold">Bottleneck:</span> {alert.bottleneck}
+                        </p>
+                         <p className="text-xs text-gray-400 text-right">{alert.timestamp.toLocaleTimeString()}</p>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+
+
+// --- Main Dashboard Component ---
+const Dashboard = () => {
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const [userId, setUserId] = useState(null);
+    const [allLeads, setAllLeads] = useState([]);
+    const [selectedLead, setSelectedLead] = useState(null);
+    const [logs, setLogs] = useState([]);
+    const [alerts, setAlerts] = useState([]);
+    const [isLoading, setIsLoading] = useState(true);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+    const [filters, setFilters] = useState({ searchTerm: '' });
+    const [processingLeadIds, setProcessingLeadIds] = useState(new Set());
+
+
+    // --- Agent Core Logic ---
+    const addLog = useCallback((log) => setLogs(prev => [{ ...log, timestamp: new Date() }, ...prev].slice(0, 100)), []);
+
+    const getComprehensiveAiAnalysis = useCallback(async (lead) => {
+        const requestTimestamp = new Date().toISOString();
+
+        const isAtRisk = AT_RISK_DISPOSITIONS.has(lead.lastActivity);
+        const analysisType = isAtRisk ? "at-risk recovery and bottleneck identification" : "predictive lead optimization";
+
+        const standardInstructions = `
+**This is a NEW LEAD.** Your primary goal is to provide an effective engagement strategy.
+1.  **Analyze Sentiment & Intent:** Analyze the 'Customer Comments' and 'Last Activity' to determine the customer's sentiment (e.g., Positive, Neutral, Anxious) and their buying intent.
+2.  **Generate Engagement Strategy:** Based on the analysis, create a hyper-customized 'nextBestOffer' and 'nextBestAction'. The goal is to move the lead to the next step in the sales funnel.
+`;
+
+        const prompt = `You are an expert automotive sales AI assistant. Your goal is to provide emotionally intelligent analysis to help sales reps prioritize and engage with leads effectively.
+Your analysis is a real-time process, not a simulation.
+
+**Sales Funnel Context:**
+Your primary objective for the Next Best Offer (NBO) and Next Best Action (NBA) is to move the lead to the *next logical step* in the sales funnel. Avoid generic responses. The action must be specific, actionable, and tailored to the lead's current situation to ensure no lead gets dropped.
+
+**Analyze the following lead for the purpose of: ${analysisType}**
+
+**Lead Details:**
+- Request Timestamp: ${requestTimestamp}
+- Customer Name: ${lead.customerName}
+- Vehicle: ${lead.VehicleYear} ${lead.VehicleModel}
+- Vehicle Status: ${lead.VehicleStatus}
+- Source: ${lead.leadSourceCode}
+- Timeframe: ${lead.CustomerTimeFrameDescription}
+- Trade-in: ${lead.CustomerTradeinVehicleBrand || 'None'}
+- Finance Programs: ${lead.CustomerFinanceProgramEligible?.join(', ') || 'None'}
+- Last Activity: "${lead.lastActivity}"
+- Customer Comments: "${lead.customerComments || 'None'}"
+
+**Your Task:**
+Based on the instructions for either a NEW LEAD or an AT-RISK lead, generate a JSON object with the following structure.
+You MUST provide an 'aiReasoning' field, which is a concise, one-sentence summary explaining your logic. Example: "High intent due to 'This Week' timeframe and specific vehicle inquiry."
+
+**CRITICAL RULES:**
+- If the lead is AT-RISK, you MUST provide 'churnScore' and 'bottleneck', and the other fields should be null. The 'churnScore' must be a whole number.
+- The NBO and NBA must be hyper-customized, concise, and actionable.
+
+**JSON Response Schema:**
+{
+    "sentiment": "<string>",
+    "empathyStatement": "<string>",
+    "churnScore": <number | null>,
+    "bottleneck": "<string | null>",
+    "aiReasoning": "<string>",
+    "nextBestOffer": "<string>",
+    "nextBestAction": "<string>"
+}
+`;
+        const schema = {
+            type: "OBJECT",
+            properties: {
+                "sentiment": { "type": "STRING" },
+                "empathyStatement": { "type": "STRING" },
+                "churnScore": { "type": "NUMBER", "nullable": true },
+                "bottleneck": { "type": "STRING", "nullable": true },
+                "aiReasoning": { "type": "STRING" },
+                "nextBestOffer": { "type": "STRING" },
+                "nextBestAction": { "type": "STRING" }
+            },
+            required: ["sentiment", "empathyStatement", "nextBestOffer", "nextBestAction", "aiReasoning"]
+        };
+
+
+        const payload = {
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: schema
+            }
+        };
+
+        try {
+            const result = await callGeminiAPI(payload);
+            return { analysis: result, isAtRisk };
+        } catch (error) {
+            console.error("Error calling Gemini API for comprehensive analysis:", error.message);
+            addLog({ type: 'error', agent: 'AI Core', action: 'Analysis Failed', target: lead.leadId });
+            return { 
+                analysis: { 
+                    sentiment: 'Error', 
+                    empathyStatement: 'Could not analyze lead.',
+                    churnScore: isAtRisk ? 100 : null,
+                    bottleneck: isAtRisk ? 'Analysis Error' : null,
+                    aiReasoning: 'Reasoning is not available due to an AI analysis error.',
+                    nextBestOffer: 'Standard dealership visit offer.', 
+                    nextBestAction: 'Manual review required due to AI error.' 
+                },
+                isAtRisk: isAtRisk 
+            };
+        }
+    }, [addLog]);
+
+    const generateActionDetails = useCallback(async (lead) => {
+        const requestTimestamp = new Date().toISOString();
+        const isAtRisk = lead.aiAnalysis.bottleneck && lead.aiAnalysis.bottleneck !== "";
+        
+        let actionGoal;
+        if(isAtRisk) {
+            actionGoal = "Your goal is to RECOVER this at-risk lead. The content must be hyper-personalized to solve their specific issue identified in the bottleneck."
+        } else {
+            actionGoal = `Your goal is to ENGAGE this new lead effectively. The content must be hyper-customized.`
+        }
+
+        const context = isAtRisk
+            ? `**Identified Bottleneck**: "${lead.aiAnalysis.bottleneck}".`
+            : `This is a new lead requiring engagement.`;
+
+        const prompt = `You are an elite sales strategist and scriptwriter for a high-end automotive dealership, known for your exceptional EQ (Emotional Intelligence) and IQ (Strategic Intelligence).
+
+**Your Persona:**
+- **High EQ:** You connect with customers on a human level. You understand their stated needs and infer their emotional state (e.g., excitement, anxiety about price, frustration with a previous experience). Your communication is always empathetic, respectful, and tailored to their specific sentiment.
+- **High IQ:** You are a master strategist. Every word in your script is intentional and designed to achieve a specific goal. You anticipate objections, proactively address potential concerns, and expertly guide the conversation toward the next logical step in the sales journey. You don't just sell a car; you sell a solution and an experience.
+
+**Primary Goal**: ${actionGoal}
+
+**Lead & AI Analysis:**
+- Request Timestamp: ${requestTimestamp}
+- Customer Name: ${lead.customerName}
+- Vehicle: ${lead.VehicleYear} ${lead.VehicleModel}
+- Customer Comments: "${lead.customerComments || 'None'}"
+- AI Sentiment: ${lead.aiAnalysis.sentiment}
+- AI Empathy Statement: "${lead.aiAnalysis.empathyStatement}"
+- AI Recommended Action: "${lead.aiAnalysis.nextBestAction}"
+- AI Recommended Offer: "${lead.aiAnalysis.nextBestOffer}"
+- ${context}
+
+**Your Task:**
+Generate a JSON object with a single key "actionDetails". The content MUST be formatted with Markdown for clear readability. This is not a template; it is a bespoke communication strategy for this individual lead.
+
+- If the recommended action is an **Email**:
+  - Write a complete, professional, and visually appealing email using Markdown. The subject line must be compelling and personalized.
+- If the recommended action is a **Phone Call**:
+  - Create a detailed, natural-sounding script. Structure it with Markdown headings: **Objective**, **Emotional Anchor**, **Opener**, **Strategic Value Proposition**, **Intelligent Discovery Questions**, **Offer Presentation**, and **Closing & Next Steps**.
+  - You MUST include a section titled **Pre-Call Briefing** after the script, identifying 1-2 potential objections and providing concise talking points.
+- If the recommended action is a **Send a personalized SMS**:
+  - Write a concise, friendly, and natural-sounding message under 160 characters. It must include a clear, simple call-to-action.
+- If the recommended action is a **Record a personalized video walkaround**:
+  - Generate a bullet-pointed script for a 60-90 second video. The script must be hyper-customized to the customer's stated interests and include sections for an **Opener**, **Highlighting 2-3 Key Features**, and a **Closing Call-to-Action**.
+- If the recommended action is **Initiate Nurture Sequence**:
+  - Generate a multi-step, multi-day follow-up plan. The plan should include a mix of at least three actions (e.g., Email, SMS, Task) scheduled over a logical timeframe (e.g., Day 1, Day 7, Day 30). For each step, provide the content or instruction.
+
+**CRITICAL RULES:**
+1.  **Embody the Persona:** The generated content must fully reflect the High EQ/IQ persona described above.
+2.  **Hyper-Personalization is Key:** The script must be a direct, strategic response to the lead's unique data points (comments, vehicle, timeframe, priority, bottleneck).
+3.  **Natural & Human Tone:** The tone must be authentic. **ABSOLUTELY NO mention of 'the AI', 'our system noted', 'our analysis shows', or any similar robotic phrases.** The script must sound like it's from a top-tier sales rep who has personally and thoughtfully reviewed the customer's file.
+
+**JSON Response Schema:** { "actionDetails": "<string>" }
+`;
+
+        const payload = {
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+                responseMimeType: "application/json",
+                responseSchema: { type: "OBJECT", properties: { "actionDetails": { "type": "STRING" } } }
+            }
+        };
+
+        try {
+            const result = await callGeminiAPI(payload);
+            return result.actionDetails;
+        } catch (error) {
+            console.error("Error calling Gemini API for Action Details:", error.message);
+            addLog({ type: 'error', agent: 'Action Agent', action: 'Content Generation Failed', target: lead.leadId });
+            return `Failed to generate detailed action for "${lead.aiAnalysis.nextBestAction}". Manual intervention required.`;
+        }
+    }, [addLog]);
+    
+    const generateDynamicLeadData = useCallback(async (isAtRisk = false) => {
+        addLog({ type: 'info', agent: 'Data Simulator', action: `Generating dynamic lead... ${isAtRisk ? '(At-Risk)' : ''}` });
+
+        const leadTypeInstructions = isAtRisk 
+            ? `**This is an AT-RISK lead.**
+               1. Generate a 'customerComments' that clearly indicates a problem, frustration, or negative experience (e.g., "no one called me back", "found a better price elsewhere").
+               2. The 'lastActivity' MUST be one of the following at-risk dispositions: ${JSON.stringify(Array.from(AT_RISK_DISPOSITIONS))}.`
+            : `**This is a STANDARD new lead.**
+               1. Generate 'customerComments' that are typical for a new inquiry (e.g., asking about features, availability, or test drives).
+               2. The 'lastActivity' should be a neutral, early-stage activity, such as "Lead delivered to dealer by LMS".`;
+        
+
+        const prompt = `You are a realistic car sales lead data generator. Your task is to create a single, believable lead as a JSON object.
+
+**Instructions:**
+${leadTypeInstructions}
+
+
+**CRITICAL RULES:**
+- Generate a common, everyday name for 'customerName'.
+- The vehicle year should be between ${new Date().getFullYear() - 5} and ${new Date().getFullYear()}.
+- All string values must be plausible and typical for an automotive dealership context.
+
+**JSON Response Schema:**
+{
+    "customerName": "<string>",
+    "VehicleModel": "<string>",
+    "VehicleYear": <number>,
+    "dealerName": "<string>",
+    "dealerRegionName": "<string>",
+    "leadSourceCode": "<string>",
+    "VehicleInterest": "<string>",
+    "CustomerTimeFrameDescription": "<string>",
+    "CustomerTradeinVehicleBrand": "<string | null>",
+    "customerComments": "<string>",
+    "lastActivity": "<string>"
+}
+
+**Possible values for guidance (you can invent similar ones):**
+- Vehicle Models: "Corolla", "Camry", "RAV4", "Highlander", "Tacoma", "Sienna"
+- Dealer Names: "Prestige Toyota", "Midtown Auto", "Lakeside Cars", "Summit Motors"
+- Regions: "North", "South", "East", "West"
+- Sources: "Dealer Website", "OEM Site", "Third Party", "Social Media", "Walk-in"
+- Interests: "New", "Used", "Lease"
+- Timeframes: "This Week", "Next 30 Days", "Next 90 Days", "Undecided"
+- Trade-ins: "Honda", "Ford", "Chevrolet", "Nissan", or null
+`;
+
+        const schema = {
+            type: "OBJECT",
+            properties: {
+                "customerName": { "type": "STRING" },
+                "VehicleModel": { "type": "STRING" },
+                "VehicleYear": { "type": "NUMBER" },
+                "dealerName": { "type": "STRING" },
+                "dealerRegionName": { "type": "STRING" },
+                "leadSourceCode": { "type": "STRING" },
+                "VehicleInterest": { "type": "STRING" },
+                "CustomerTimeFrameDescription": { "type": "STRING" },
+                "CustomerTradeinVehicleBrand": { "type": "STRING", "nullable": true },
+                "customerComments": { "type": "STRING" },
+                "lastActivity": { "type": "STRING" }
+            },
+            required: ["customerName", "VehicleModel", "VehicleYear", "dealerName", "dealerRegionName", "leadSourceCode", "VehicleInterest", "CustomerTimeFrameDescription", "customerComments", "lastActivity"]
+        };
+
+        const payload = {
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json", responseSchema: schema }
+        };
+        
+        try {
+            const result = await callGeminiAPI(payload);
+            addLog({ type: 'success', agent: 'Data Simulator', action: 'Dynamic lead generated' });
+            return result;
+        } catch (error) {
+            console.error("Error generating dynamic lead data:", error);
+            addLog({ type: 'error', agent: 'Data Simulator', action: 'Generation failed' });
+            return null; // Return null on failure
+        }
+    }, [addLog]);
+
+    const processLead = useCallback(async (lead) => {
+        if (!userId || processingLeadIds.has(lead.id)) return;
+        setProcessingLeadIds(prev => new Set(prev).add(lead.id));
+
+        addLog({ type: 'info', agent: 'Managing Agent', action: 'New Lead Detected', target: lead.leadId });
+        const leadRef = doc(db, 'artifacts', appId, 'users', userId, 'leads', lead.id);
+        
+        try {
+            await setDoc(leadRef, { status: 'processing' }, { merge: true });
+            
+            addLog({ type: 'info', agent: 'AI Core', action: 'Analyzing Lead', target: lead.leadId });
+            const { analysis, isAtRisk } = await getComprehensiveAiAnalysis(lead);
+            addLog({ type: 'success', agent: 'AI Core', action: 'Analysis Complete' });
+
+            if (isAtRisk && analysis.bottleneck && analysis.bottleneck !== "") {
+                 const newAlert = {
+                    id: lead.id,
+                    leadId: lead.leadId,
+                    customerName: lead.customerName,
+                    bottleneck: analysis.bottleneck,
+                    timestamp: new Date(),
+                };
+                setAlerts(prev => [newAlert, ...prev].filter((alert, index, self) => index === self.findIndex((a) => a.id === alert.id)));
+                addLog({ type: 'error', agent: 'Managing Agent', action: 'FLAG: At-Risk Lead', target: analysis.bottleneck });
+            }
+            
+            const actionTypeLog = isAtRisk ? 'Recovery Action' : 'Engagement Action';
+            const updatedLeadWithAnalysis = { ...lead, aiAnalysis: analysis };
+            addLog({ type: 'info', agent: 'Action Agent', action: `Generating ${actionTypeLog}`, target: lead.leadId });
+            const details = await generateActionDetails(updatedLeadWithAnalysis);
+            
+            const actionLog = { 
+                timestamp: new Date().toISOString(), 
+                action: analysis.nextBestAction, 
+                status: 'Executed: Action Generated', 
+                details 
+            };
+            
+            await setDoc(leadRef, { 
+                status: 'action-taken', 
+                aiAnalysis: analysis,
+                actionLog: actionLog,
+                processedAt: serverTimestamp() 
+            }, { merge: true });
+
+            addLog({ type: 'success', agent: 'Action Agent', action: `${actionTypeLog} Prepared`, target: lead.leadId });
+
+        } catch (error) {
+            console.error("Error processing lead:", error);
+            addLog({ type: 'error', agent: 'Managing Agent', action: 'Processing Error', target: lead.leadId });
+            await setDoc(leadRef, { status: 'error', errorMessage: error.message }, { merge: true });
+        } finally {
+            setProcessingLeadIds(prev => { const newSet = new Set(prev); newSet.delete(lead.id); return newSet; });
+        }
+    }, [userId, appId, addLog, getComprehensiveAiAnalysis, generateActionDetails, processingLeadIds]);
+
+    // --- Firebase & State Management ---
+    useEffect(() => {
+        if (!auth) return;
+        const signIn = async () => {
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) { console.error("Auth error:", error); }
+        };
+        const unsub = onAuthStateChanged(auth, user => user ? setUserId(user.uid) : signIn());
+        return () => unsub();
+    }, []);
+
+    useEffect(() => {
+        if (!userId || !db || !appId) return;
+
+        const leadsCollectionPath = collection(db, 'artifacts', appId, 'users', userId, 'leads');
+        const q = query(leadsCollectionPath, orderBy("createdAt", "desc"));
+        
+        const unsubscribe = onSnapshot(q, (snapshot) => {
+            const leadsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+            
+            const leadsToProcess = leadsData.filter(lead => lead.status === 'new' && !processingLeadIds.has(lead.id));
+            if (leadsToProcess.length > 0) {
+                 leadsToProcess.forEach(processLead);
+            }
+
+            setAllLeads(leadsData);
+            setIsLoading(false);
+            
+            if (selectedLead) {
+                const updatedSelected = leadsData.find(l => l.id === selectedLead.id);
+                setSelectedLead(updatedSelected || null);
+            }
+
+        }, (error) => {
+            console.error("Firestore listener error:", error);
+            addLog({ type: 'error', agent: 'System', action: 'Listener Error' });
+            setIsLoading(false);
+        });
+
+        return () => unsubscribe();
+    }, [userId, appId, addLog, getComprehensiveAiAnalysis, generateActionDetails, processingLeadIds, selectedLead, processLead]);
+
+    // --- Event Handlers ---
+    const handleAddLead = async ({ isAtRisk = false } = {}) => {
+        if (!userId || isSubmitting) return;
+        setIsSubmitting(true);
+        
+        const dynamicData = await generateDynamicLeadData(isAtRisk);
+
+        if (!dynamicData) {
+            addLog({ type: 'error', agent: 'System', action: 'Ingestion Failed', target: 'Could not generate data' });
+            setIsSubmitting(false);
+            return;
+        }
+        
+        let newLead = {
+            ...dynamicData,
+            leadId: `LD${Math.floor(Math.random() * 900000) + 100000}`,
+            eLmsId: `lna${Math.random().toString(36).substring(2, 15)}`,
+            salesLeadId: `SL${Math.floor(Math.random() * 9000000) + 1000000}`,
+            VehicleStatus: "In Stock",
+            CampaignCode: `CAMP${Math.floor(Math.random() * 500)}`,
+            status: 'new',
+            createdAt: serverTimestamp(),
+            userId,
+        };
+
+        try {
+            const leadsCollectionPath = collection(db, 'artifacts', appId, 'users', userId, 'leads');
+            await addDoc(leadsCollectionPath, newLead);
+            addLog({ type: 'success', agent: 'System', action: `Lead Ingested ${isAtRisk ? '(At-Risk)' : ''}`, target: newLead.leadId });
+        } catch (error) {
+            addLog({ type: 'error', agent: 'System', action: 'Ingestion Failed' });
+            console.error("Error adding lead to Firestore:", error);
+        }
+        
+        setIsSubmitting(false);
+    };
+
+    const handleAddCyclingLead = async () => {
+        await handleAddLead();
+    };
+    
+    const handleAddAtRiskLead = async () => {
+        await handleAddLead({ isAtRisk: true });
+    };
+
+    const handleResetLeads = async () => {
+        if (!userId) return;
+        setIsResetModalOpen(false);
+        addLog({ type: 'info', agent: 'System', action: 'Resetting All Leads' });
+        const leadsCollectionPath = collection(db, 'artifacts', appId, 'users', userId, 'leads');
+        const querySnapshot = await getDocs(leadsCollectionPath);
+        const batch = writeBatch(db);
+        querySnapshot.forEach((doc) => batch.delete(doc.ref));
+        await batch.commit();
+        setSelectedLead(null);
+        setAlerts([]); // Clear alerts on reset
+        addLog({ type: 'success', agent: 'System', action: 'Reset Complete' });
+    };
+    
+    const handleSelectLeadFromAlert = (leadId) => {
+        const leadToSelect = allLeads.find(l => l.id === leadId);
+        if (leadToSelect) {
+            setSelectedLead(leadToSelect);
+        }
+    };
+
+    // --- Derived State & Memoization ---
+    const filteredLeads = useMemo(() => {
+        return allLeads.filter(lead => 
+            (lead.customerName || '').toLowerCase().includes(filters.searchTerm.toLowerCase()) ||
+            (lead.leadId || '').toLowerCase().includes(filters.searchTerm.toLowerCase())
+        );
+    }, [allLeads, filters.searchTerm]);
+    
+    const stats = useMemo(() => ({
+        total: allLeads.length,
+        new: allLeads.filter(l => ['new', 'processing'].includes(l.status)).length,
+        atRisk: alerts.length // At-risk count is now driven by active alerts
+    }), [allLeads, alerts]);
+    
+
+    return (
+        <div className="bg-gray-100 p-4 sm:p-6 lg:p-8">
+            <Modal isOpen={isResetModalOpen} onClose={() => setIsResetModalOpen(false)} onConfirm={handleResetLeads} title="Confirm Reset">
+                <p>Are you sure you want to delete all leads from the database? This action cannot be undone.</p>
+            </Modal>
+
+            <DashboardStats 
+                stats={stats}
+                onAddLead={handleAddCyclingLead}
+                onAddAtRiskLead={handleAddAtRiskLead}
+                onReset={() => setIsResetModalOpen(true)}
+                isSubmitting={isSubmitting}
+            />
+
+            <AlertsPanel alerts={alerts} onSelectLead={handleSelectLeadFromAlert} />
+            
+            <div className="mt-8">
+                  <h2 className="text-xl font-semibold text-gray-700 mb-4 flex items-center gap-2">
+                   <CpuChipIcon className="w-6 h-6 text-gray-600" />
+                   Real-time Agent Activity
+                  </h2>
+                  <ActivityLog log={logs[0]} />
+            </div>
+
+            <div className="mt-8">
+                <VisualizationPanel leads={allLeads} />
+            </div>
+
+            <div className="mt-8 grid grid-cols-1 lg:grid-cols-3 gap-6" style={{height: '60vh'}}>
+                <div className="lg:col-span-1 h-full">
+                    <LeadList 
+                        leads={filteredLeads} 
+                        onSelect={setSelectedLead} 
+                        selectedLead={selectedLead}
+                        filters={filters}
+                        setFilters={setFilters}
+                    />
+                </div>
+                <div className="lg:col-span-2 h-full">
+                    <LeadDetailPanel 
+                        lead={selectedLead} 
+                    />
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// --- Main App Component ---
+const App = () => {
+
+    useEffect(() => {
+        const loadScript = (src, id) => {
+            if (document.getElementById(id)) return;
+            const script = document.createElement('script');
+            script.src = src;
+            script.id = id;
+            script.async = true;
+            document.body.appendChild(script);
+        };
+
+        loadScript("https://cdn.jsdelivr.net/npm/marked/marked.min.js", "marked-script");
+        loadScript("https://cdn.jsdelivr.net/npm/dompurify@2.4.0/dist/purify.min.js", "dompurify-script");
+    }, []);
+
+
+    return (
+        <div className="min-h-screen bg-gray-100 font-sans">
+             <style>{`
+                  @keyframes fadeIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+                  .animate-fade-in { animation: fadeIn 0.5s ease-in-out forwards; }
+                  @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+                  .animate-spin { animation: spin 1s linear infinite; }
+                  @keyframes pulse-light { 0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); } 50% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); } }
+                  .animate-pulse-light { animation: pulse-light 2s infinite; }
+
+                  /* Tailwind Typography styles for rendered markdown */
+                 .prose { color: #374151; }
+                 .prose h1, .prose h2, .prose h3, .prose h4 { color: #111827; font-weight: 600; }
+                 .prose h3 { font-size: 1.1em; margin-bottom: 0.5em; margin-top: 1em; padding-bottom: 0.2em; border-bottom: 1px solid #e5e7eb;}
+                 .prose h4 { font-size: 1.0em; margin-bottom: 0.5em; margin-top: 1em; }
+                 .prose p { margin-top: 0; margin-bottom: 1em; line-height: 1.6; }
+                 .prose strong { color: #111827; font-weight: 600; }
+                 .prose ul { list-style-type: disc; padding-left: 1.5em; margin-bottom: 1em; }
+                 .prose li { margin-top: 0.25em; margin-bottom: 0.25em; }
+               `}</style>
+            <header className="bg-white shadow-sm">
+                <div className="max-w-7xl mx-auto py-4 px-4 sm:px-6 lg:px-8 flex items-center gap-3">
+                    <ChartBarIcon className="w-8 h-8 text-indigo-600" />
+                    <h1 className="text-2xl font-bold text-gray-800">Agentic Lead Management Dashboard</h1>
+                </div>
+            </header>
+            <main>
+                <div className="max-w-7xl mx-auto sm:px-6 lg:px-8">
+                    <Dashboard />
+                </div>
+            </main>
+        </div>
+    );
+};
+
+export default App;
+

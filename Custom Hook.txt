@@ -1,0 +1,11 @@
+processLead()
+handleAddLead()
+handleResetLeads()
+handleAddAtRiskLead()
+handleSelectLeadFromAlert()
+
+inside a reusable hook.
+
+export const useLeadManagement = () => {
+   // logic
+}

@@ -1,0 +1,7 @@
+export const AT_RISK_DISPOSITIONS = new Set([
+  "Customer was lost due to another sale",
+  "Customer did not show up for meeting",
+  "Customer unsubscribed from further communication",
+  "Email sent to the customer bounced back undeliverable",
+  "Lead set to inactive / lead deleted"
+]);

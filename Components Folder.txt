@@ -1,0 +1,23 @@
+Modal.jsx
+StatCard.jsx
+LeadCard.jsx
+LeadList.jsx
+LeadDetailPanel.jsx
+DashboardStats.jsx
+VisualizationPanel.jsx
+ActivityLog.jsx
+AlertsPanel.jsx
+ExecutionDetailsViewer.jsx
+
+
+const Modal = ({ isOpen, onClose, onConfirm, title, children }) => {
+  if (!isOpen) return null;
+
+  return (
+    <div>
+      {/* Modal Code */}
+    </div>
+  );
+};
+
+export default Modal;
